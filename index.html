@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Monitor de Ergonomía ML · SENATI</title>
+<meta name="description" content="Detección de postura en tiempo real con Teachable Machine y TensorFlow.js. Todo se procesa en tu navegador." />
+<meta name="theme-color" content="#1b2230" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231b2230'/%3E%3Ccircle cx='13' cy='9' r='3.2' fill='%23fff'/%3E%3Cpath d='M13 14c0 5-2 7-2 11M13 14c3 1 6 0 8 4' stroke='%2366e0a3' stroke-width='2.6' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  /* Toda la pantalla ES el semáforo: el fondo cambia de color según la postura. */
+  :root {
+    --idle: oklch(0.2 0.03 262);
+    --ok: oklch(0.66 0.18 152);
+    --bad: oklch(0.6 0.22 27);
+    --away: oklch(0.82 0.16 82);
+
+    --bg: var(--idle);
+    --fg: #fff;
+    --fg-dim: color-mix(in oklch, var(--fg) 74%, transparent);
+    --track: color-mix(in oklch, var(--fg) 22%, transparent);
+    --hair: color-mix(in oklch, var(--fg) 20%, transparent);
+
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --display: "Archivo", "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  }
+  body[data-estado="correcta"] { --bg: oklch(0.42 0.11 152); }
+  body[data-estado="mala"]     { --bg: oklch(0.46 0.18 27); }
+  body[data-estado="ausente"]  { --bg: oklch(0.83 0.15 82); --fg: oklch(0.2 0.05 70); }
+
+  * { box-sizing: border-box; }
+  ::selection { background: var(--fg); color: var(--bg); }
+  html { scrollbar-color: var(--track) transparent; }
+  body {
+    margin: 0; min-height: 100dvh; background: var(--bg); color: var(--fg);
+    font-family: var(--display); font-stretch: 100%; -webkit-font-smoothing: antialiased;
+    transition: background-color 600ms var(--ease), color 600ms var(--ease);
+  }
+  body::before { content: ""; position: fixed; inset: 0; pointer-events: none; background: radial-gradient(70% 55% at 15% 0%, rgb(255 255 255 / .09), transparent 70%); }
+  :focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; border-radius: 8px; }
+
+  .app { position: relative; max-width: 1240px; margin: 0 auto; padding: clamp(16px, 2.6vw, 36px); display: grid; gap: clamp(18px, 3vw, 36px); }
+
+  /* ---------- Barra superior ---------- */
+  header { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .marca { display: flex; align-items: center; gap: 14px; }
+  .marca svg { width: 40px; height: 40px; flex: none; }
+  h1 { margin: 0; font-size: clamp(1.15rem, 2.4vw, 1.5rem); font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; }
+  h1 span { font-weight: 300; opacity: .7; }
+  .privacidad { display: inline-flex; align-items: center; gap: 9px; font: 500 .8rem/1.4 var(--mono); color: var(--fg-dim); }
+  .derecha { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+  .btn-gh { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 99px; font-size: .92rem; font-weight: 700; color: var(--bg); background: var(--fg); text-decoration: none; transition: transform 160ms var(--ease), opacity 200ms, background-color 600ms var(--ease), color 600ms var(--ease); }
+  .btn-gh:hover { opacity: .88; }
+  .btn-gh:active { transform: scale(0.97); }
+  .btn-gh svg { width: 20px; height: 20px; flex: none; }
+  .privacidad svg { width: 16px; height: 16px; flex: none; }
+
+  /* ---------- Escena ---------- */
+  .escena { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(22px, 4vw, 56px); align-items: start; }
+  @media (max-width: 900px) { .escena { grid-template-columns: 1fr; } }
+
+  .col-cam { display: grid; gap: 22px; }
+  .cam-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: -6px; }
+  .etiqueta { font: 500 .78rem/1.3 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-dim); }
+  .live { display: inline-flex; align-items: center; gap: 9px; }
+  .live i { width: 9px; height: 9px; border-radius: 50%; background: var(--track); }
+  .live.on i { background: var(--fg); animation: pulso 1.6s ease-in-out infinite; }
+  @keyframes pulso { 50% { opacity: .3; } }
+
+  .marco {
+    position: relative; aspect-ratio: 1; width: 100%; border-radius: 28px; overflow: hidden; background: oklch(0.14 0.02 262);
+    box-shadow: 0 40px 70px -30px rgb(0 0 0 / .6), 0 0 0 1px rgb(255 255 255 / .08);
+    animation: sube 800ms var(--ease) both;
+  }
+  body[data-estado="mala"] .marco { animation: sube 800ms var(--ease) both, alarma 1.1s ease-in-out 800ms infinite; }
+  @keyframes alarma { 50% { box-shadow: 0 40px 70px -30px rgb(0 0 0 / .6), 0 0 0 10px rgb(255 255 255 / .22); } }
+  @keyframes sube { from { opacity: 0; transform: translateY(16px); } }
+  #canvas { width: 100%; height: 100%; display: block; }
+  .marco::after { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit; box-shadow: inset 0 0 80px rgb(0 0 0 / .4); }
+  .esquina { position: absolute; z-index: 2; width: 30px; height: 30px; border: 3px solid rgb(255 255 255 / .92); pointer-events: none; }
+  .esquina.a { top: 18px; left: 18px; border-right: 0; border-bottom: 0; border-radius: 9px 0 0 0; }
+  .esquina.b { top: 18px; right: 18px; border-left: 0; border-bottom: 0; border-radius: 0 9px 0 0; }
+  .esquina.c { bottom: 18px; left: 18px; border-right: 0; border-top: 0; border-radius: 0 0 0 9px; }
+  .esquina.d { bottom: 18px; right: 18px; border-left: 0; border-top: 0; border-radius: 0 0 9px 0; }
+  .vacio { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; gap: 14px; text-align: center; color: rgb(255 255 255 / .85); padding: 32px; font-size: 1.05rem; line-height: 1.5; }
+  .vacio svg { width: 54px; height: 54px; margin: 0 auto; opacity: .7; }
+  .vacio[hidden] { display: none; }
+  .chip {
+    position: absolute; left: 24px; bottom: 24px; z-index: 3; display: inline-flex; align-items: center; gap: 9px;
+    padding: 10px 16px; border-radius: 99px; font: 700 .9rem/1.3 var(--display); color: #fff; background: rgb(10 14 28 / .72);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); transition: background-color 300ms var(--ease);
+  }
+  .chip::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: oklch(0.7 0.02 262); }
+  .chip[data-e="correcta"] { background: oklch(0.4 0.12 152 / .94); } .chip[data-e="correcta"]::before { background: oklch(0.88 0.2 150); }
+  .chip[data-e="mala"] { background: oklch(0.44 0.19 27 / .95); }     .chip[data-e="mala"]::before { background: oklch(0.88 0.12 30); }
+  .chip[data-e="ausente"] { background: oklch(0.84 0.15 82 / .96); color: oklch(0.22 0.05 70); } .chip[data-e="ausente"]::before { background: oklch(0.42 0.1 70); }
+
+  /* ---------- Controles ---------- */
+  .controles { display: grid; gap: 18px; }
+  button { font-family: var(--display); }
+  button.principal {
+    display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 60px; border: 0; border-radius: 16px; cursor: pointer;
+    font-size: 1.1rem; font-weight: 700; letter-spacing: .01em; color: var(--bg); background: var(--fg);
+    transition: transform 160ms var(--ease), opacity 200ms, background-color 600ms var(--ease), color 600ms var(--ease);
+  }
+  button.principal:hover { opacity: .9; }
+  button.principal:active { transform: scale(0.98); }
+  button.principal:disabled { opacity: .5; cursor: progress; }
+  button.principal.stop { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 2px var(--fg-dim); }
+
+  .opciones { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 32px; padding-top: 18px; border-top: 1px solid var(--hair); }
+  .toggle { display: flex; align-items: center; gap: 12px; padding: 6px 0; font-size: .95rem; font-weight: 600; cursor: pointer; user-select: none; }
+  .toggle svg { width: 20px; height: 20px; flex: none; opacity: .85; }
+  .toggle .txt { flex: 1; }
+  .toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .pista { position: relative; width: 42px; height: 24px; border-radius: 99px; background: var(--track); flex: none; transition: background-color 200ms; }
+  .pista::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--fg); transition: transform 220ms var(--ease), background-color 200ms; }
+  .toggle input:checked + .pista { background: var(--fg); }
+  .toggle input:checked + .pista::after { transform: translateX(18px); background: var(--bg); }
+  .toggle input:focus-visible + .pista { outline: 3px solid var(--fg); outline-offset: 3px; }
+  @media (max-width: 480px) { .opciones { grid-template-columns: 1fr; } }
+
+  .espera { grid-column: 1 / -1; display: grid; gap: 8px; padding-top: 8px; }
+  .espera-top { display: flex; justify-content: space-between; font-size: .95rem; font-weight: 600; }
+  .espera-top output { font: 500 .9rem var(--mono); }
+  input[type="range"] { width: 100%; accent-color: var(--fg); height: 28px; cursor: pointer; }
+
+  .pruebas { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .pruebas .etiqueta { margin-right: 4px; }
+  .pruebas button { padding: 9px 16px; font-size: .85rem; font-weight: 600; color: var(--fg); background: transparent; border: 1.5px solid var(--fg-dim); border-radius: 99px; cursor: pointer; transition: background-color 200ms, color 200ms; }
+  .pruebas button:hover { background: var(--fg); color: var(--bg); }
+
+  .aviso { margin: 0; font-size: .9rem; line-height: 1.5; color: var(--bg); background: var(--fg); padding: 14px 18px; border-radius: 12px; }
+  .aviso[hidden] { display: none; }
+
+  /* ---------- Columna de estado ---------- */
+  .col-info { display: grid; gap: clamp(22px, 3vw, 36px); }
+  .heroe { display: grid; grid-template-columns: auto 1fr; gap: clamp(18px, 3vw, 32px); align-items: center; animation: sube 800ms 100ms var(--ease) both; }
+  .semaforo { display: grid; gap: 10px; padding: 14px; border-radius: 46px; background: oklch(0.15 0.02 262); box-shadow: 0 18px 30px -16px rgb(0 0 0 / .7), inset 0 2px 5px rgb(0 0 0 / .6); }
+  .lampara { width: 54px; height: 54px; border-radius: 50%; background: oklch(0.26 0.02 262); box-shadow: inset 0 2px 5px rgb(0 0 0 / .5); transition: background-color 300ms var(--ease), box-shadow 300ms var(--ease); }
+  body[data-estado="mala"] .lampara.r    { background: var(--bad);  box-shadow: 0 0 28px 4px color-mix(in oklch, var(--bad) 75%, transparent); animation: parpadeo 900ms ease-in-out infinite; }
+  body[data-estado="ausente"] .lampara.y { background: var(--away); box-shadow: 0 0 28px 4px color-mix(in oklch, var(--away) 75%, transparent); }
+  body[data-estado="correcta"] .lampara.g{ background: var(--ok);   box-shadow: 0 0 28px 4px color-mix(in oklch, var(--ok) 75%, transparent); }
+  @keyframes parpadeo { 50% { filter: brightness(1.3); } }
+  .heroe-txt h2 {
+    margin: 8px 0 12px; font-size: clamp(2.3rem, 6.4vw, 5rem); line-height: .95; font-weight: 850; font-stretch: 72%;
+    letter-spacing: -0.02em; text-transform: uppercase; display: flex; align-items: center; gap: .18em; text-wrap: balance;
+  }
+  .heroe-txt h2 svg { width: .8em; height: .8em; flex: none; }
+  .heroe-txt p { margin: 0; font-size: 1.05rem; line-height: 1.5; min-height: 3em; color: var(--fg-dim); max-width: 38ch; text-wrap: pretty; }
+  .cuenta { margin-top: 14px; height: 8px; border-radius: 99px; background: var(--track); overflow: hidden; color: var(--fg); }
+  .cuenta > b { display: block; height: 100%; width: 100%; background: currentColor; transform: scaleX(0); transform-origin: left; }
+
+  .bloque { padding-top: clamp(18px, 2.4vw, 26px); border-top: 1px solid var(--hair); animation: sube 800ms 200ms var(--ease) both; }
+  .prob { display: grid; gap: 16px; margin-top: 18px; }
+  .fila-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 1rem; font-weight: 600; }
+  .fila-top span:last-child { font: 500 .9rem var(--mono); font-variant-numeric: tabular-nums; }
+  .barra { height: 10px; border-radius: 99px; background: var(--track); margin-top: 8px; overflow: hidden; }
+  .barra > b { display: block; height: 100%; border-radius: 99px; background: var(--fg); transform: scaleX(0); transform-origin: left; transition: transform 160ms linear; }
+  .fila { opacity: .6; transition: opacity 300ms; } .fila.lider { opacity: 1; }
+
+  .conteo { display: grid; grid-template-columns: auto 1fr; gap: 6px 22px; align-items: end; margin-top: 14px; }
+  .conteo strong { grid-row: span 2; font-size: clamp(4.5rem, 10vw, 7rem); line-height: .8; font-weight: 850; font-stretch: 72%; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+  .conteo strong.salto { animation: salto 520ms var(--ease); }
+  @keyframes salto { 0% { transform: scale(1.35); } 100% { transform: scale(1); } }
+  .conteo span { font-size: .95rem; line-height: 1.4; color: var(--fg-dim); }
+  .linea { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(60, 1fr); gap: 2px; height: 28px; padding: 5px; border-radius: 10px; background: oklch(0.18 0.025 262 / .88); margin-top: 14px; }
+  .linea i { border-radius: 2px; background: oklch(0.3 0.025 262); }
+  .linea i[data-e="correcta"] { background: var(--ok); }
+  .linea i[data-e="mala"] { background: var(--bad); }
+  .linea i[data-e="ausente"] { background: var(--away); }
+  .sesion { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font: 500 .82rem/1.4 var(--mono); color: var(--fg-dim); }
+
+  footer { font: 400 .8rem/1.5 var(--mono); color: var(--fg-dim); text-align: center; padding-top: 8px; }
+
+  @media (max-width: 480px) {
+    .heroe { grid-template-columns: 1fr; }
+    .semaforo { grid-auto-flow: column; justify-self: start; }
+    .lampara { width: 42px; height: 42px; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; } }
+</style>
+</head>
+<body data-estado="">
+<div class="app">
+  <header>
+    <div class="marca">
+      <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor" fill-opacity=".16"/><circle cx="13" cy="9" r="3.2" fill="currentColor"/><path d="M13 14c0 5-2 7-2 11M13 14c3 1 6 0 8 4" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+      <h1>Monitor de Ergonomía <span>ML</span></h1>
+    </div>
+    <div class="derecha">
+    <div class="privacidad">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      Procesado en tu navegador · ningún video sale de tu PC
+    </div>
+    <!-- Cambia el href por la URL de tu repositorio cuando lo crees -->
+    <a class="btn-gh" id="btnGithub" href="https://github.com" target="_blank" rel="noopener noreferrer" aria-label="Ver el repositorio en GitHub (se abre en una pestaña nueva)">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+      GitHub
+    </a>
+    </div>
+  </header>
+
+  <main class="escena">
+    <!-- Cámara y controles -->
+    <section class="col-cam" aria-label="Cámara">
+      <div class="cam-bar">
+        <span class="etiqueta live" id="live"><i></i><span id="modeloTipo">Modelo sin cargar</span></span>
+        <span class="etiqueta" id="fps">—</span>
+      </div>
+      <div class="marco">
+        <canvas id="canvas" width="400" height="400" aria-label="Vista de la cámara con esqueleto"></canvas>
+        <video id="video" playsinline muted style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+        <div class="chip" id="chip" data-e="">Cámara apagada</div>
+        <div class="esquina a"></div><div class="esquina b"></div><div class="esquina c"></div><div class="esquina d"></div>
+        <div class="vacio" id="vacio">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 10.5 21 7v10l-6-3.5"/><rect x="3" y="6" width="12" height="12" rx="2"/></svg>
+          <span>Siéntate frente a la cámara<br />y pulsa <b>Iniciar monitoreo</b></span>
+        </div>
+      </div>
+
+      <div class="controles">
+        <button class="principal" id="btnIniciar" type="button">Iniciar monitoreo</button>
+        <p class="aviso" id="aviso" hidden role="alert"></p>
+        <div class="opciones">
+          <label class="toggle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a9 9 0 0 1 0 12"/></svg>
+            <span class="txt">Alerta por voz</span>
+            <input type="checkbox" id="optVoz" checked /><span class="pista"></span>
+          </label>
+          <label class="toggle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 6 2 7 2 7H4s2-1 2-7Z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+            <span class="txt">Sonido</span>
+            <input type="checkbox" id="optSonido" checked /><span class="pista"></span>
+          </label>
+          <div class="espera">
+            <div class="espera-top"><label for="rngEspera">Mala postura continua antes de alertar</label><output id="lblEspera" for="rngEspera">3 s</output></div>
+            <input type="range" id="rngEspera" min="1" max="10" step="1" value="3" />
+          </div>
+        </div>
+        <div class="pruebas" role="group" aria-label="Probar alertas">
+          <span class="etiqueta">Probar alerta</span>
+          <button type="button" data-k="correcta">Correcta</button>
+          <button type="button" data-k="mala">Mala postura</button>
+          <button type="button" data-k="ausente">Ausente</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Estado -->
+    <div class="col-info">
+      <section class="heroe" aria-label="Estado de postura" aria-live="polite">
+        <div class="semaforo" aria-hidden="true">
+          <div class="lampara r"></div><div class="lampara y"></div><div class="lampara g"></div>
+        </div>
+        <div class="heroe-txt">
+          <span class="etiqueta">Estado</span>
+          <h2 id="estadoTitulo">Esperando inicio</h2>
+          <p id="estadoDetalle">La alerta se activa tras 3 s seguidos de mala postura.</p>
+          <div class="cuenta" id="cuenta" aria-hidden="true"><b id="cuentaBarra"></b></div>
+        </div>
+      </section>
+
+      <section class="bloque" aria-label="Probabilidades">
+        <span class="etiqueta">Probabilidades</span>
+        <div class="prob" id="prob">
+          <div class="fila" data-k="correcta"><div class="fila-top"><span>Postura correcta</span><span>0.0%</span></div><div class="barra"><b></b></div></div>
+          <div class="fila" data-k="mala"><div class="fila-top"><span>Mala postura</span><span>0.0%</span></div><div class="barra"><b></b></div></div>
+          <div class="fila" data-k="ausente"><div class="fila-top"><span>Ausente</span><span>0.0%</span></div><div class="barra"><b></b></div></div>
+        </div>
+      </section>
+
+      <section class="bloque" aria-label="Alertas">
+        <span class="etiqueta">Alertas de mala postura</span>
+        <div class="conteo">
+          <strong id="contadorAlertas">0</strong>
+          <span>en esta sesión. Solo cuenta si la mala postura dura el tiempo configurado.</span>
+          <div class="linea" id="linea" aria-hidden="true" title="Últimos 60 segundos"></div>
+          <div class="sesion"><span id="tiempoSesion">Sesión 00:00</span><span id="pctBuena">Buena postura 0%</span></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>Laboratorio #8 · Taller de Aplicaciones con Machine Learning · SENATI</footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/pose@0.8/dist/teachablemachine-pose.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+<script>
+  /* ============ Configuración ============ */
+  const URL_MODELO = "./my_pose_model/";
+  const TAM = 400;                 // lado del canvas/cámara
+  const UMBRAL = 0.8;              // confianza mínima para aceptar una clase
+  let MS_MALA = 3000;              // reto: la mala postura debe durar 3 s continuos (ajustable 1-10 s)
+  const MS_ESTABLE = 700;          // correcta/ausente deben mantenerse 0.7 s para evitar parpadeo
+  const MS_RECORDATORIO = 10000;   // repite el aviso si sigue mal sentado
+
+  const FRASES = {
+    ausente:  "PERSONA DESAPARECIDA",
+    mala:     "SIENTATE BIEN PE",
+    correcta: "POSTURA CORRECTA"
+  };
+  const TITULOS = {
+    correcta: "Postura correcta",
+    mala:     "¡Alerta! Mala postura",
+    ausente:  "Ausente / en pausa"
+  };
+  const DETALLES = {
+    correcta: "Espalda recta y hombros relajados. Así se hace.",
+    mala:     "Endereza la espalda y acerca la cabeza al eje de los hombros.",
+    ausente:  "No te veo frente a la cámara. Aprovecha para estirarte."
+  };
+  const ICONOS = {
+    correcta: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 9.5"/></svg>',
+    mala:     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 10v4.5M12 17.5v.01"/></svg>',
+    ausente:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.6-3.6 3.4-5.6 7-5.6s6.4 2 7 5.6"/><path d="M3 3l18 18" /></svg>'
+  };
+
+  /* ============ Estado de la app ============ */
+  let model, webcam, ctx, lib, esPose = false, maxPredictions;
+  let corriendo = false;
+  let alertas = 0;
+  let actual = null;              // estado confirmado: correcta | mala | ausente
+  let candidato = null, desde = 0; // estado que se está observando
+  let ultimoAviso = 0;
+  let ultFrame = 0, acumFps = 0, nFps = 0;
+  let inicioSesion = 0, ultTick = 0;
+  const tiempos = { correcta: 0, mala: 0, ausente: 0 };
+
+  const $ = (id) => document.getElementById(id);
+  const filas = {};
+  document.querySelectorAll(".fila").forEach((f) => (filas[f.dataset.k] = f));
+
+  /* ============ Voz y sonido ============ */
+  let audioCtx;
+  function tono(freq, ini, dur, tipo = "sine", vol = 0.18) {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = tipo; o.frequency.value = freq;
+    const t0 = audioCtx.currentTime + ini;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+  function sonido(estado) {
+    if (!$("optSonido").checked) return 0;
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    if (estado === "correcta") { [523.25, 659.25, 783.99].forEach((f, i) => tono(f, i * 0.09, 0.28, "triangle")); return 0.4; }
+    if (estado === "mala")     { [0, 0.2, 0.4].forEach((t) => tono(196, t, 0.16, "sawtooth", 0.14)); return 0.65; }
+    [660, 520, 660, 520].forEach((f, i) => tono(f, i * 0.14, 0.13, "square", 0.1)); return 0.6;
+  }
+
+  let voces = [];
+  function cargarVoces() { voces = window.speechSynthesis ? speechSynthesis.getVoices() : []; }
+  if (window.speechSynthesis) { cargarVoces(); speechSynthesis.onvoiceschanged = cargarVoces; }
+  function elegirVoz() {
+    const es = voces.filter((v) => v.lang.toLowerCase().startsWith("es"));
+    return es.find((v) => /es-(pe|mx|us|419)/i.test(v.lang)) || es[0] || null;
+  }
+  function hablar(texto, retraso = 0) {
+    if (!$("optVoz").checked || !window.speechSynthesis) return;
+    setTimeout(() => {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(texto);
+      const v = elegirVoz();
+      if (v) { u.voice = v; u.lang = v.lang; } else u.lang = "es-PE";
+      u.rate = 1; u.pitch = 1; u.volume = 1;
+      speechSynthesis.speak(u);
+    }, retraso * 1000);
+  }
+  function avisar(estado) {
+    const espera = sonido(estado);
+    hablar(FRASES[estado], espera);
+  }
+  $("optVoz").addEventListener("change", (e) => { if (!e.target.checked && window.speechSynthesis) speechSynthesis.cancel(); });
+
+  /* ============ Interfaz ============ */
+  function pintarEstado(estado) {
+    document.body.dataset.estado = estado || "";
+    $("estadoTitulo").innerHTML = estado ? ICONOS[estado] + "<span>" + TITULOS[estado] + "</span>" : "Analizando…";
+    $("estadoDetalle").textContent = estado ? DETALLES[estado] : "La alerta se activa tras " + MS_MALA / 1000 + " s seguidos de mala postura.";
+  }
+  function mostrarAviso(msg, info) {
+    const a = $("aviso"); a.hidden = !msg; a.textContent = msg || ""; a.className = "aviso" + (info ? " info" : "");
+  }
+  function pintarProbabilidades(mapa, lider) {
+    for (const k in filas) {
+      const p = mapa[k] || 0;
+      filas[k].querySelector(".fila-top span:last-child").textContent = (p * 100).toFixed(1) + "%";
+      filas[k].querySelector(".barra b").style.transform = "scaleX(" + p + ")";
+      filas[k].classList.toggle("lider", k === lider);
+    }
+  }
+  function pintarCuenta(frac) { $("cuentaBarra").style.transform = "scaleX(" + Math.min(1, Math.max(0, frac)) + ")"; }
+  function fmt(s) { s = Math.floor(s); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }
+
+  /* ============ Lógica de postura ============ */
+  function claveDe(nombre) {
+    const n = nombre.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+    if (n.includes("mala")) return "mala";
+    if (n.includes("correcta")) return "correcta";
+    if (n.includes("ausente")) return "ausente";
+    return null;
+  }
+
+  // Recibe la clase dominante y su probabilidad en cada fotograma.
+  function registrarPrediccion(clave, prob, ahora) {
+    const dt = ahora - (ultTick || ahora); ultTick = ahora;
+    if (actual) tiempos[actual] += dt;
+
+    if (!clave || prob < UMBRAL) { return; }   // baja confianza: no cambia nada
+    if (clave !== candidato) { candidato = clave; desde = ahora; }
+    const dur = ahora - desde;
+
+    // Cuenta regresiva visible mientras la mala postura aún no se confirma
+    if (candidato === "mala" && actual !== "mala") {
+      pintarCuenta(dur / MS_MALA);
+      $("estadoDetalle").textContent = "Mala postura detectada · alerta en " + Math.max(0, (MS_MALA - dur) / 1000).toFixed(1) + " s";
+    } else { pintarCuenta(0); }
+
+    if (candidato === "mala") {
+      if (actual !== "mala" && dur >= MS_MALA) {
+        actual = "mala"; pintarEstado("mala");
+        alertas++; const c = $("contadorAlertas"); c.textContent = alertas;
+        c.classList.remove("salto"); void c.offsetWidth; c.classList.add("salto");
+        avisar("mala"); ultimoAviso = ahora;
+      } else if (actual === "mala" && ahora - ultimoAviso >= MS_RECORDATORIO) {
+        avisar("mala"); ultimoAviso = ahora;
+      }
+    } else if (candidato !== actual && dur >= MS_ESTABLE) {
+      actual = candidato; pintarEstado(actual);
+      avisar(actual); ultimoAviso = ahora;
+    }
+  }
+
+  /* ============ Retos: temporizador ajustable y prueba de alertas ============ */
+  $("rngEspera").addEventListener("input", (e) => {
+    MS_MALA = e.target.value * 1000;
+    $("lblEspera").textContent = e.target.value + " s";
+    if (!actual && !corriendo) $("estadoDetalle").textContent = "La alerta se activa tras " + e.target.value + " s seguidos de mala postura.";
+  });
+  document.querySelectorAll(".pruebas button").forEach((b) =>
+    b.addEventListener("click", () => {
+      // El clic del usuario desbloquea el audio del navegador.
+      if ($("optSonido").checked) { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); }
+      avisar(b.dataset.k);
+    })
+  );
+
+  /* ============ Cámara, modelo y bucles ============ */
+  // Tres piezas independientes para que nada espere a nada:
+  //  1) el modelo se precarga al abrir la página (y se "calienta" una vez),
+  //  2) la cámara se abre con getUserMedia directo, sin esperar al modelo,
+  //  3) el video se dibuja a 60 fps y la IA corre por su cuenta (~15/s) sin bloquear el dibujo.
+  const video = $("video");
+  const fuente = document.createElement("canvas"); fuente.width = fuente.height = TAM; // fotograma espejado que ve la IA
+  const fctx = fuente.getContext("2d");
+  let stream = null, ultimaPose = null, cargaModelo = null;
+  const historial = [];
+
+  function cargarModelo() {
+    if (cargaModelo) return cargaModelo;
+    cargaModelo = (async () => {
+      const meta = await (await fetch(URL_MODELO + "metadata.json")).json();
+      esPose = !/image/i.test(meta.packageName || "") || !!meta.posenet;
+      lib = esPose ? tmPose : tmImage;
+      model = await lib.load(URL_MODELO + "model.json", URL_MODELO + "metadata.json");
+      maxPredictions = model.getTotalClasses();
+      // Calentamiento: la primera inferencia compila los shaders de WebGL (es la lenta).
+      try {
+        if (esPose) { const r = await model.estimatePose(fuente); await model.predict(r.posenetOutput); }
+        else await model.predict(fuente);
+      } catch (e) {}
+      $("modeloTipo").textContent = corriendo ? (esPose ? "PoseNet · 17 puntos" : "Modelo de imagen") : "Modelo listo";
+      return true;
+    })().catch((e) => { cargaModelo = null; throw e; });
+    return cargaModelo;
+  }
+  window.addEventListener("load", () => {
+    $("modeloTipo").textContent = "Cargando modelo…";
+    cargarModelo().catch(() => { $("modeloTipo").textContent = "Modelo sin cargar"; });
+  });
+
+  function chip(txt, estado) { const c = $("chip"); c.textContent = txt; c.dataset.e = estado || ""; }
+
+  async function iniciar() {
+    const btn = $("btnIniciar");
+    btn.disabled = true; btn.textContent = "Abriendo cámara…";
+    mostrarAviso("");
+    if ($("optSonido").checked) { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); }
+    const modeloP = cargarModelo();           // ya está en marcha desde que abrió la página
+    modeloP.catch(() => {});
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } } });
+      video.srcObject = stream;
+      await video.play();
+    } catch (e) {
+      console.error(e);
+      mostrarAviso("No pude acceder a la cámara. Permite el acceso en el navegador y vuelve a intentar.");
+      btn.disabled = false; btn.textContent = "Iniciar monitoreo"; return;
+    }
+    ctx = $("canvas").getContext("2d");
+    $("vacio").hidden = true; $("live").classList.add("on");
+    corriendo = true; ultimaPose = null; alertas = 0; actual = candidato = null;
+    tiempos.correcta = tiempos.mala = tiempos.ausente = 0; historial.length = 0; pintarLinea();
+    $("contadorAlertas").textContent = "0"; pintarEstado(null);
+    inicioSesion = performance.now(); ultTick = 0;
+    btn.disabled = false; btn.textContent = "Detener monitoreo"; btn.classList.add("stop");
+    requestAnimationFrame(dibujar);           // la cámara ya se ve, aunque el modelo aún cargue
+
+    chip("Cargando modelo…");
+    try { await modeloP; } catch (e) {
+      console.error(e);
+      mostrarAviso("No se pudo cargar el modelo. Abre la página con Live Server o Vercel (no con doble clic) y revisa que my_pose_model/ tenga model.json, metadata.json y weights.bin.");
+      detener(); return;
+    }
+    if (!corriendo) return;
+    $("modeloTipo").textContent = esPose ? "PoseNet · 17 puntos" : "Modelo de imagen";
+    if (!esPose) mostrarAviso("Tu modelo exportado es de imágenes, no de posturas: no hay esqueleto. Para verlo, entrena un Proyecto de posturas en Teachable Machine.", true);
+    chip("Analizando…");
+    inicioSesion = performance.now(); ultTick = 0;
+    inferir();
+  }
+
+  function detener() {
+    corriendo = false;
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    video.srcObject = null;
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    if (ctx) ctx.clearRect(0, 0, TAM, TAM);
+    $("vacio").hidden = false; $("live").classList.remove("on"); $("fps").textContent = "—";
+    $("modeloTipo").textContent = "Monitoreo detenido"; chip("Cámara apagada");
+    pintarEstado(null); $("estadoTitulo").textContent = "Detenido"; pintarCuenta(0); pintarProbabilidades({}, null);
+    const btn = $("btnIniciar"); btn.disabled = false; btn.textContent = "Iniciar monitoreo"; btn.classList.remove("stop");
+  }
+  $("btnIniciar").addEventListener("click", () => (corriendo ? detener() : iniciar()));
+
+  // Bucle de dibujo: solo copia el video; nunca espera a la IA.
+  function dibujar() {
+    if (!corriendo) return;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (vw) {
+      const s = Math.min(vw, vh), sx = (vw - s) / 2, sy = (vh - s) / 2;
+      fctx.save(); fctx.translate(TAM, 0); fctx.scale(-1, 1);
+      fctx.drawImage(video, sx, sy, s, s, 0, 0, TAM, TAM);
+      fctx.restore();
+      ctx.drawImage(fuente, 0, 0);
+      if (ultimaPose) { lib.drawKeypoints(ultimaPose.keypoints, 0.5, ctx); lib.drawSkeleton(ultimaPose.keypoints, 0.5, ctx); }
+    }
+    requestAnimationFrame(dibujar);
+  }
+
+  // Bucle de IA: corre aparte (~15/s) y cede el hilo entre inferencias.
+  async function inferir() {
+    while (corriendo) {
+      const t0 = performance.now();
+      try { await predecir(t0); } catch (e) { console.error(e); }
+      acumFps += performance.now() - t0; nFps++;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+
+  async function predecir(ahora) {
+    if (!video.videoWidth) return;
+    let predicciones;
+    if (esPose) {
+      const r = await model.estimatePose(fuente);
+      ultimaPose = r.pose; predicciones = await model.predict(r.posenetOutput);
+    } else {
+      predicciones = await model.predict(fuente);
+    }
+    if (!corriendo) return;
+
+    let mejor = predicciones[0]; const mapa = {};
+    for (let i = 0; i < maxPredictions; i++) {
+      const k = claveDe(predicciones[i].className);
+      if (k) mapa[k] = predicciones[i].probability;
+      if (predicciones[i].probability > mejor.probability) mejor = predicciones[i];
+    }
+    const claveMejor = claveDe(mejor.className);
+    pintarProbabilidades(mapa, claveMejor);
+    registrarPrediccion(claveMejor, mejor.probability, ahora);
+    chip(actual ? TITULOS[actual] : "Analizando…", actual);
+
+    if (nFps >= 8) { $("fps").textContent = "IA " + Math.round(1000 / (acumFps / nFps + 40)) + "/s"; acumFps = nFps = 0; }
+    $("tiempoSesion").textContent = "Sesión " + fmt((ahora - inicioSesion) / 1000);
+    const total = tiempos.correcta + tiempos.mala + tiempos.ausente;
+    $("pctBuena").textContent = "Buena postura " + (total ? Math.round((tiempos.correcta / total) * 100) : 0) + "%";
+  }
+
+  /* Línea de tiempo: una celda por segundo, últimos 60 s */
+  const linea = $("linea");
+  for (let i = 0; i < 60; i++) linea.appendChild(document.createElement("i"));
+  function pintarLinea() {
+    const celdas = linea.children, off = 60 - historial.length;
+    for (let i = 0; i < 60; i++) celdas[i].dataset.e = i >= off ? (historial[i - off] || "") : "";
+  }
+  setInterval(() => { if (!corriendo) return; historial.push(actual || ""); if (historial.length > 60) historial.shift(); pintarLinea(); }, 1000);
+</script>
+</body>
+</html>
